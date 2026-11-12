@@ -189,7 +189,9 @@ func Example_logging() {
 		log.Fatal(err)
 	}
 	defer ss.Close()
-	cs, err := c.Connect(ctx, t2, nil)
+	// Pin the session to 2025-11-25: the logging feature uses the
+	// logging/setLevel RPC, which is removed in the 2026-07-28 protocol.
+	cs, err := c.Connect(ctx, t2, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 	if err != nil {
 		log.Fatal(err)
 	}

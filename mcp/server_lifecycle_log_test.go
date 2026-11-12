@@ -51,7 +51,13 @@ func TestSessionLifecycleLogLevel(t *testing.T) {
 	run := func(t *testing.T, level slog.Level) string {
 		var buf syncBuffer
 		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: level}))
-		cs, _, cleanup := basicConnection(t, func(s *Server) {
+		// Pin to 2025-11-25: this test drives the session with
+		// SetLoggingLevel, which uses the logging/setLevel RPC removed in
+		// 2026-07-28.
+		server := NewServer(testImpl, &ServerOptions{
+			SupportedProtocolVersions: []string{protocolVersion20251125},
+		})
+		cs, _, cleanup := basicClientServerConnection(t, nil, server, func(s *Server) {
 			s.opts.Logger = logger
 		})
 		if err := cs.SetLoggingLevel(context.Background(), &SetLoggingLevelParams{Level: "warning"}); err != nil {

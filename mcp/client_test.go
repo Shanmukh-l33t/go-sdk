@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -820,6 +822,109 @@ func TestClientPingRemovedOnNewProtocol(t *testing.T) {
 	if gotPing {
 		t.Error("ping request was sent despite the removed-method guard")
 	}
+}
+
+// TestClientSetLoggingLevelRemovedOnNewProtocol verifies that SetLoggingLevel
+// on a session negotiated at 2026-07-28 returns a jsonrpc.Error with
+// CodeMethodNotFound instead of sending the logging/setLevel method, which
+// the 2026-07-28 protocol schema removes. A plain Connect negotiates
+// 2026-07-28 over in-memory transports via server/discover.
+func TestClientSetLoggingLevelRemovedOnNewProtocol(t *testing.T) {
+	ctx := context.Background()
+	var gotSetLevel bool
+
+	s := NewServer(testImpl, nil)
+	ct, st := NewInMemoryTransports()
+	ss, err := s.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatalf("server Connect: %v", err)
+	}
+	defer ss.Close()
+
+	c := NewClient(testImpl, nil)
+	// Registered before Connect: the session caches its sending handler at
+	// connect time. The middleware asserts that no logging/setLevel request
+	// is sent.
+	c.AddSendingMiddleware(func(next MethodHandler) MethodHandler {
+		return func(ctx context.Context, method string, req Request) (Result, error) {
+			if method == methodSetLevel {
+				gotSetLevel = true
+			}
+			return next(ctx, method, req)
+		}
+	})
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client Connect: %v", err)
+	}
+	defer cs.Close()
+
+	if ir := cs.InitializeResult(); ir == nil || ir.ProtocolVersion < protocolVersion20260728 {
+		t.Fatalf("InitializeResult = %+v, want a session negotiated at %s", ir, protocolVersion20260728)
+	}
+	err = cs.SetLoggingLevel(ctx, &SetLoggingLevelParams{Level: "info"})
+	var jsonrpcErr *jsonrpc.Error
+	if !errors.As(err, &jsonrpcErr) {
+		t.Fatalf("SetLoggingLevel on a 2026-07-28 session = %v (%T), want *jsonrpc.Error", err, err)
+	}
+	if jsonrpcErr.Code != jsonrpc.CodeMethodNotFound {
+		t.Errorf("code = %d, want %d", jsonrpcErr.Code, jsonrpc.CodeMethodNotFound)
+	}
+	if got, want := jsonrpcErr.Message, `"logging/setLevel" is not supported in the new protocol`; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if gotSetLevel {
+		t.Error("logging/setLevel request was sent despite the removed-method guard")
+	}
+}
+
+// TestClientKeepaliveNotStartedOnNewProtocol verifies that Client.Connect
+// does not start the ping-based keepalive on a session negotiated at
+// 2026-07-28, where the ping method is removed: the keepalive feature is
+// only available for protocol versions < 2026-07-28 (see
+// ClientOptions.KeepAlive), and no ping request may reach the wire on such
+// a session.
+func TestClientKeepaliveNotStartedOnNewProtocol(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		var gotPing bool
+
+		s := NewServer(testImpl, nil)
+		ct, st := NewInMemoryTransports()
+		ss, err := s.Connect(ctx, st, nil)
+		if err != nil {
+			t.Fatalf("server Connect: %v", err)
+		}
+		defer ss.Close()
+
+		c := NewClient(testImpl, &ClientOptions{KeepAlive: 10 * time.Millisecond})
+		c.AddSendingMiddleware(func(next MethodHandler) MethodHandler {
+			return func(ctx context.Context, method string, req Request) (Result, error) {
+				if method == methodPing {
+					gotPing = true
+				}
+				return next(ctx, method, req)
+			}
+		})
+		cs, err := c.Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatalf("client Connect: %v", err)
+		}
+		defer cs.Close()
+
+		if ir := cs.InitializeResult(); ir == nil || ir.ProtocolVersion < protocolVersion20260728 {
+			t.Fatalf("InitializeResult = %+v, want a session negotiated at %s", ir, protocolVersion20260728)
+		}
+		if cs.keepaliveCancel != nil {
+			t.Error("keepalive was started on a 2026-07-28 session, where ping is removed")
+		}
+		// Advance past several keepalive intervals: a running loop would
+		// have had every chance to send a ping.
+		time.Sleep(50 * time.Millisecond)
+		if gotPing {
+			t.Error("ping request was sent on a 2026-07-28 session")
+		}
+	})
 }
 
 // TestClientConnectDiscover_RequestContents verifies that the server/discover

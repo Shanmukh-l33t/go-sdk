@@ -1301,12 +1301,23 @@ func paramHeaderPaths(tool *Tool) map[string][]string {
 // SetLoggingLevel sets the minimum severity level for log messages sent by
 // the server.
 //
+// On sessions negotiated at protocol version 2026-07-28 or later,
+// SetLoggingLevel returns a [jsonrpc.Error] with code [jsonrpc.CodeMethodNotFound]
+// without a round trip: the 2026-07-28 protocol schema removes the
+// logging/setLevel method.
+//
 // Deprecated: the logging feature is deprecated as of protocol version
-// 2026-07-28 (SEP-2577). It remains functional during the deprecation window
-// (at least twelve months). Migrate to consuming stderr output (for STDIO
-// servers) or OpenTelemetry. See
+// 2026-07-28 (SEP-2577). It remains functional on earlier protocol versions
+// during the deprecation window (at least twelve months). Migrate to consuming
+// stderr output (for STDIO servers) or OpenTelemetry. See
 // https://modelcontextprotocol.io/seps/2577-deprecate-roots-sampling-and-logging.
 func (cs *ClientSession) SetLoggingLevel(ctx context.Context, params *SetLoggingLevelParams) error {
+	if cs.usesNewProtocol() {
+		return &jsonrpc.Error{
+			Code:    jsonrpc.CodeMethodNotFound,
+			Message: fmt.Sprintf("%q is not supported in the new protocol", methodSetLevel),
+		}
+	}
 	_, err := handleSend[*emptyResult](ctx, methodSetLevel, newClientRequest(cs, orZero[Params](params)))
 	return err
 }

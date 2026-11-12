@@ -46,7 +46,9 @@ func TestLoggingHandlerCustomLevel(t *testing.T) {
 	c := NewClient(testImpl, &ClientOptions{
 		LoggingMessageHandler: func(_ context.Context, r *LoggingMessageRequest) { got <- r.Params },
 	})
-	cs, err := c.Connect(ctx, ct, nil)
+	// Pin to 2025-11-25: SetLoggingLevel uses the logging/setLevel RPC,
+	// which is removed in 2026-07-28.
+	cs, err := c.Connect(ctx, ct, &ClientSessionOptions{ProtocolVersion: protocolVersion20251125})
 	if err != nil {
 		t.Fatal(err)
 	}
