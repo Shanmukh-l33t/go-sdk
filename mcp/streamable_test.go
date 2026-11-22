@@ -1842,6 +1842,119 @@ func TestStreamableStateless_RejectsLegacyOn2026OnlyServer(t *testing.T) {
 	}
 }
 
+// TestStreamableStateless_UnsupportedVersionMeta verifies that a stateless
+// request declaring an unsupported protocol version below 2026-07-28 in both
+// the Mcp-Protocol-Version header and _meta gets the structured
+// CodeUnsupportedProtocolVersion error, not a plain-text 400 (#1542).
+func TestStreamableStateless_UnsupportedVersionMeta(t *testing.T) {
+	server := NewServer(testImpl, &ServerOptions{
+		SupportedProtocolVersions: []string{protocolVersion20260728},
+	})
+	handler := NewStreamableHTTPHandler(func(*http.Request) *Server { return server }, &StreamableHTTPOptions{
+		Stateless:    true,
+		JSONResponse: true,
+	})
+	defer handler.closeAll()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	post := func(t *testing.T, headerVersion string, params any) (*http.Response, []byte) {
+		t.Helper()
+		body := mustMarshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  methodListTools,
+			"params":  params,
+		})
+		httpReq, err := http.NewRequest(http.MethodPost, ts.URL, bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json, text/event-stream")
+		httpReq.Header.Set(protocolVersionHeader, headerVersion)
+		httpReq.Header.Set("Mcp-Method", methodListTools)
+		resp, err := http.DefaultClient.Do(httpReq)
+		if err != nil {
+			t.Fatalf("POST failed: %v", err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		return resp, got
+	}
+
+	metaParams := func(version string) map[string]any {
+		return map[string]any{"_meta": map[string]any{
+			MetaKeyProtocolVersion:    version,
+			MetaKeyClientCapabilities: map[string]any{},
+		}}
+	}
+
+	for _, version := range []string{"1900-01-01", protocolVersion20251125} {
+		t.Run(version, func(t *testing.T) {
+			resp, got := post(t, version, metaParams(version))
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+			}
+			if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+				t.Fatalf("Content-Type = %q, want application/json; body = %s", ct, got)
+			}
+			var errResp struct {
+				ID    int64 `json:"id"`
+				Error struct {
+					Code int64                          `json:"code"`
+					Data UnsupportedProtocolVersionData `json:"data"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(got, &errResp); err != nil {
+				t.Fatalf("unmarshal response: %v; body = %s", err, got)
+			}
+			if errResp.ID != 1 {
+				t.Errorf("id = %d, want 1", errResp.ID)
+			}
+			if errResp.Error.Code != CodeUnsupportedProtocolVersion {
+				t.Errorf("error code = %d, want %d", errResp.Error.Code, CodeUnsupportedProtocolVersion)
+			}
+			if diff := cmp.Diff([]string{protocolVersion20260728}, errResp.Error.Data.Supported); diff != "" {
+				t.Errorf("data.supported mismatch (-want +got):\n%s", diff)
+			}
+			if errResp.Error.Data.Requested != version {
+				t.Errorf("data.requested = %q, want %q", errResp.Error.Data.Requested, version)
+			}
+		})
+	}
+
+	// A request that names the version only in the header has no per-request
+	// negotiation to answer, so it keeps the plain-text rejection.
+	t.Run("header only", func(t *testing.T) {
+		body := mustMarshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  methodListTools,
+			"params":  map[string]any{},
+		})
+		httpReq, err := http.NewRequest(http.MethodPost, ts.URL, bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json, text/event-stream")
+		httpReq.Header.Set(protocolVersionHeader, "1900-01-01")
+		httpReq.Header.Set("Mcp-Method", methodListTools)
+		resp, err := http.DefaultClient.Do(httpReq)
+		if err != nil {
+			t.Fatalf("POST failed: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			t.Errorf("Content-Type = %q, want text/plain", ct)
+		}
+	})
+}
+
 func textContent(t *testing.T, res *CallToolResult) string {
 	t.Helper()
 	if len(res.Content) != 1 {

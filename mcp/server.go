@@ -2224,16 +2224,21 @@ func (ss *ServerSession) handle(ctx context.Context, req *jsonrpc.Request) (any,
 		return nil, perRequestErr
 	}
 
-	if validatedMeta.usesNewProtocol &&
-		!slices.Contains(ss.server.protocolVersions, validatedMeta.initializeParams.ProtocolVersion) {
-		data, _ := json.Marshal(UnsupportedProtocolVersionData{
-			Supported: ss.server.protocolVersions,
-			Requested: validatedMeta.initializeParams.ProtocolVersion,
-		})
-		return nil, &jsonrpc.Error{
-			Code:    CodeUnsupportedProtocolVersion,
-			Message: "unsupported protocol version",
-			Data:    data,
+	// A call that declares a version this server does not support is answered
+	// with the versions it does support, whether the version is unknown or is
+	// known and excluded here, so a dual-era client can retry with one of them.
+	if req.IsCall() {
+		if requested, _ := extractRequestMeta(req.Params)[MetaKeyProtocolVersion].(string); requested != "" &&
+			!slices.Contains(ss.server.protocolVersions, requested) {
+			data, _ := json.Marshal(UnsupportedProtocolVersionData{
+				Supported: ss.server.protocolVersions,
+				Requested: requested,
+			})
+			return nil, &jsonrpc.Error{
+				Code:    CodeUnsupportedProtocolVersion,
+				Message: "unsupported protocol version",
+				Data:    data,
+			}
 		}
 	}
 

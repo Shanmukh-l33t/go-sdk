@@ -399,16 +399,49 @@ func (h *StreamableHTTPHandler) ServeHTTP(w http.ResponseWriter, req *http.Reque
 	}
 }
 
-func (h *StreamableHTTPHandler) validateProtocolVersion(w http.ResponseWriter, protocolVersion string, server *Server) bool {
+func (h *StreamableHTTPHandler) validateProtocolVersion(w http.ResponseWriter, req *http.Request, server *Server) bool {
+	protocolVersion := protocolVersionFromContext(req.Context())
 	supportedVersions := supportedProtocolVersions
 	if server != nil {
 		supportedVersions = server.protocolVersions
 	}
-	if protocolVersion != "" && !slices.Contains(supportedVersions, protocolVersion) && protocolVersion < protocolVersion20260728 {
-		http.Error(w, fmt.Sprintf("Bad Request: Unsupported protocol version (supported versions: %s)", strings.Join(supportedVersions, ",")), http.StatusBadRequest)
+	if protocolVersion == "" || slices.Contains(supportedVersions, protocolVersion) || protocolVersion >= protocolVersion20260728 {
+		return true
+	}
+	// A request that declares its version in _meta gets the structured
+	// CodeUnsupportedProtocolVersion answer from the session, which dual-era
+	// clients need: a plain-text 400 makes them fall back to initialize.
+	if requestHasMetaProtocolVersion(req) {
+		return true
+	}
+	http.Error(w, fmt.Sprintf("Bad Request: Unsupported protocol version (supported versions: %s)", strings.Join(supportedVersions, ",")), http.StatusBadRequest)
+	return false
+}
+
+// requestHasMetaProtocolVersion reports whether the request body is a JSON-RPC
+// call declaring its protocol version in _meta. It restores the body.
+func requestHasMetaProtocolVersion(req *http.Request) bool {
+	if req.Body == nil {
 		return false
 	}
-	return true
+	body, err := io.ReadAll(req.Body)
+	req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	msgs, _, err := readBatch(body)
+	if err != nil {
+		return false
+	}
+	for _, msg := range msgs {
+		if r, ok := msg.(*jsonrpc.Request); ok && r.IsCall() {
+			if v, _ := extractRequestMeta(r.Params)[MetaKeyProtocolVersion].(string); v != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // serveStateless handles requests for stateless servers.
@@ -435,7 +468,7 @@ func (h *StreamableHTTPHandler) serveStateless(w http.ResponseWriter, req *http.
 	}
 
 	server := h.getServer(req)
-	if !h.validateProtocolVersion(w, protocolVersionFromContext(req.Context()), server) {
+	if !h.validateProtocolVersion(w, req, server) {
 		return
 	}
 	if server == nil {
@@ -621,7 +654,7 @@ func (h *StreamableHTTPHandler) serveStatefulGET(w http.ResponseWriter, req *htt
 	if !ok {
 		return
 	}
-	if !h.validateProtocolVersion(w, protocolVersionFromContext(req.Context()), sessInfo.session.server) {
+	if !h.validateProtocolVersion(w, req, sessInfo.session.server) {
 		return
 	}
 
@@ -641,7 +674,7 @@ func (h *StreamableHTTPHandler) serveStatefulDELETE(w http.ResponseWriter, req *
 	if !ok {
 		return
 	}
-	if !h.validateProtocolVersion(w, protocolVersionFromContext(req.Context()), sessInfo.session.server) {
+	if !h.validateProtocolVersion(w, req, sessInfo.session.server) {
 		return
 	}
 
@@ -673,7 +706,7 @@ func (h *StreamableHTTPHandler) serveStatefulPOST(w http.ResponseWriter, req *ht
 		if !ok {
 			return
 		}
-		if !h.validateProtocolVersion(w, protocolVersionFromContext(req.Context()), sessInfo.session.server) {
+		if !h.validateProtocolVersion(w, req, sessInfo.session.server) {
 			return
 		}
 		sessInfo.startPOST()
@@ -684,7 +717,7 @@ func (h *StreamableHTTPHandler) serveStatefulPOST(w http.ResponseWriter, req *ht
 
 	// No session ID: create a new session.
 	server := h.getServer(req)
-	if !h.validateProtocolVersion(w, protocolVersionFromContext(req.Context()), server) {
+	if !h.validateProtocolVersion(w, req, server) {
 		return
 	}
 	if server == nil {
