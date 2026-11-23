@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -308,6 +309,60 @@ func TestRequireBearerToken(t *testing.T) {
 
 			got := rec.Header().Get("WWW-Authenticate")
 			if got != tt.wantHeader {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tt.wantHeader)
+			}
+		})
+	}
+}
+
+func TestRequireBearerToken_VerifierForbidden(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		verifyErr  error
+		opts       *RequireBearerTokenOptions
+		wantStatus int
+		wantHeader string
+	}{
+		{
+			name:      "forbidden",
+			verifyErr: ErrForbidden,
+			opts: &RequireBearerTokenOptions{
+				ResourceMetadataURL: "https://example.com/resource-metadata",
+				Scopes:              []string{"read"},
+			},
+			wantStatus: http.StatusForbidden,
+			wantHeader: "Bearer error=\"insufficient_scope\", resource_metadata=\"https://example.com/resource-metadata\", scope=\"read\"",
+		},
+		{
+			name:       "wrapped forbidden",
+			verifyErr:  fmt.Errorf("wrong client: %w", ErrForbidden),
+			wantStatus: http.StatusForbidden,
+			wantHeader: "Bearer error=\"insufficient_scope\"",
+		},
+		{
+			name:       "other error is a server fault",
+			verifyErr:  errors.New("signing key fetch failed"),
+			wantStatus: http.StatusInternalServerError,
+			wantHeader: "",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			verifier := func(context.Context, string, *http.Request) (*TokenInfo, error) {
+				return nil, tt.verifyErr
+			}
+			handler := RequireBearerToken(verifier, tt.opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("Authorization", "Bearer tok")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if got := rec.Header().Get("WWW-Authenticate"); got != tt.wantHeader {
 				t.Errorf("WWW-Authenticate = %q, want %q", got, tt.wantHeader)
 			}
 		})

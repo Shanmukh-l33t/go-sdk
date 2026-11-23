@@ -35,8 +35,15 @@ var ErrInvalidToken = errors.New("invalid token")
 // The error that a TokenVerifier should return for OAuth-specific protocol errors.
 var ErrOAuth = errors.New("oauth error")
 
+// The error that a TokenVerifier should return when the token is valid but the
+// resource refuses it, for example because it was issued to a client the
+// resource does not serve. It is reported as 403 with the RFC 6750
+// insufficient_scope error code.
+var ErrForbidden = errors.New("forbidden")
+
 // A TokenVerifier checks the validity of a bearer token, and extracts information
-// from it. If verification fails, it should return an error that unwraps to ErrInvalidToken.
+// from it. If verification fails, it should return an error that unwraps to ErrInvalidToken,
+// or to ErrForbidden if the token is valid but the resource refuses it.
 // The HTTP request is provided in case verifying the token involves checking it.
 type TokenVerifier func(ctx context.Context, token string, req *http.Request) (*TokenInfo, error)
 
@@ -90,8 +97,9 @@ func TokenInfoFromContext(ctx context.Context) *TokenInfo {
 
 // RequireBearerToken returns a piece of middleware that verifies a bearer token using the verifier.
 // If verification succeeds, the [TokenInfo] is added to the request's context and the request proceeds.
-// If verification fails, the request fails with a 401 Unauthenticated, and the WWW-Authenticate header
-// is populated to enable [protected resource metadata].
+// If verification fails, the request fails with a 401 Unauthenticated, or with a 403 Forbidden if the
+// verifier returned [ErrForbidden], and the WWW-Authenticate header is populated to enable
+// [protected resource metadata].
 //
 // [protected resource metadata]: https://datatracker.ietf.org/doc/rfc9728
 func RequireBearerToken(verifier TokenVerifier, opts *RequireBearerTokenOptions) func(http.Handler) http.Handler {
@@ -148,6 +156,9 @@ func verify(req *http.Request, verifier TokenVerifier, opts *RequireBearerTokenO
 		}
 		if errors.Is(err, ErrOAuth) {
 			return nil, err.Error(), http.StatusBadRequest, ""
+		}
+		if errors.Is(err, ErrForbidden) {
+			return nil, err.Error(), http.StatusForbidden, "insufficient_scope"
 		}
 		return nil, err.Error(), http.StatusInternalServerError, ""
 	}
