@@ -379,3 +379,58 @@ func TestValidateToolName(t *testing.T) {
 	})
 
 }
+
+// An integer-valued number such as 3.0 or 1e2 is a valid JSON Schema integer,
+// so it must also decode into an integer field of a typed tool input (#1569).
+func TestToolIntegerValuedFloatArguments(t *testing.T) {
+	type input struct {
+		Count int64   `json:"count,omitempty"`
+		Big   uint64  `json:"big,omitempty"`
+		Ratio float64 `json:"ratio,omitempty"`
+	}
+	server := NewServer(testImpl, nil)
+	AddTool(server, &Tool{Name: "t"}, func(_ context.Context, _ *CallToolRequest, in input) (*CallToolResult, any, error) {
+		return &CallToolResult{Content: []Content{&TextContent{Text: fmt.Sprintf("%d %d %v", in.Count, in.Big, in.Ratio)}}}, nil, nil
+	})
+	ct, st := NewInMemoryTransports()
+	if _, err := server.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := NewClient(testImpl, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	for _, tc := range []struct {
+		args    string
+		want    string
+		wantErr bool
+	}{
+		{args: `{"count":3}`, want: "3 0 0"},
+		{args: `{"count":3.0}`, want: "3 0 0"},
+		{args: `{"count":1e2}`, want: "100 0 0"},
+		{args: `{"count":1.5e1}`, want: "15 0 0"},
+		{args: `{"count":-2.0}`, want: "-2 0 0"},
+		{args: `{"count":9007199254740993.0}`, want: "9007199254740993 0 0"},
+		{args: `{"big":18446744073709551615.0}`, want: "0 18446744073709551615 0"},
+		{args: `{"ratio":2.0}`, want: "0 0 2"},
+		{args: `{"count":3.5}`, wantErr: true},
+		{args: `{"count":1e-1}`, wantErr: true},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			res, err := cs.CallTool(context.Background(), &CallToolParams{Name: "t", Arguments: json.RawMessage(tc.args)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError != tc.wantErr {
+				t.Fatalf("IsError = %t, want %t: %v", res.IsError, tc.wantErr, res.Content[0].(*TextContent).Text)
+			}
+			if !tc.wantErr {
+				if got := res.Content[0].(*TextContent).Text; got != tc.want {
+					t.Errorf("got %q, want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}

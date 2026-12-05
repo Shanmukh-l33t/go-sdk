@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -144,11 +145,38 @@ func applySchema(data json.RawMessage, resolved *jsonschema.Resolved, forOutput 
 	if !appliedDefaults {
 		return data, nil
 	}
+	if !forOutput {
+		unmarshaled = plainIntegers(unmarshaled)
+	}
 	out, err := json.Marshal(unmarshaled)
 	if err != nil {
 		return nil, fmt.Errorf("marshalling with defaults: %v", err)
 	}
 	return out, nil
+}
+
+// plainIntegers rewrites, in place, each json.Number in v that holds an exact
+// integer but is written with a fraction or exponent (3.0, 1e2) in plain
+// integer form. Such a number is a valid JSON Schema integer, but encoding/json
+// cannot decode it into an integer field. All other numbers stay as written.
+func plainIntegers(v any) any {
+	switch v := v.(type) {
+	case json.Number:
+		if strings.ContainsAny(string(v), ".eE") {
+			if r, ok := new(big.Rat).SetString(string(v)); ok && r.IsInt() {
+				return json.Number(r.Num().String())
+			}
+		}
+	case map[string]any:
+		for k, e := range v {
+			v[k] = plainIntegers(e)
+		}
+	case []any:
+		for i, e := range v {
+			v[i] = plainIntegers(e)
+		}
+	}
+	return v
 }
 
 // validationInstance returns a copy of v, a value decoded with UseNumber, that
